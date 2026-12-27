@@ -48,4 +48,3 @@ jobs:
               raise SystemExit("Local command failed. Check the private host status.")
           print(response)
           PY
-
