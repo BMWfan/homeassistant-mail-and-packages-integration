@@ -49,3 +49,28 @@ def test_scanner_errors_fail():
     assert audit_status(2, report(PILLOW), BEFORE) == 2
     with pytest.raises(json.JSONDecodeError):
         audit_status(1, "invalid", BEFORE)
+
+
+@pytest.mark.parametrize("code", [0, 1])
+def test_duplicate_findings_never_match_temporary_exception(code):
+    """Neither an inconsistent success code nor repeated findings may pass."""
+    assert audit_status(code, report(PILLOW, PILLOW), BEFORE) == 1
+
+
+def test_inconsistent_scanner_success_does_not_hide_a_finding():
+    """The exception requires a real scanner finding exit code."""
+    assert audit_status(0, report(PILLOW), BEFORE) == 1
+
+
+@pytest.mark.parametrize("key", ["name", "version"])
+@pytest.mark.parametrize("value", [None, " ", 42])
+def test_incomplete_clean_dependency_blocks_audit(key, value):
+    """Incomplete coverage must fail even alongside the approved finding."""
+    dep = {"name": "other", "version": "1", "vulns": [], key: value}
+    assert audit_status(0, report(dep), BEFORE) == 1
+    assert audit_status(1, report(PILLOW, dep), BEFORE) == 1
+
+
+def test_missing_dependency_identity_blocks_audit():
+    """An empty findings list alone cannot identify an audited dependency."""
+    assert audit_status(0, report({"vulns": []}), BEFORE) == 1
