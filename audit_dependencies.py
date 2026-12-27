@@ -21,7 +21,16 @@ def audit_status(code: int, output: str, now: datetime) -> int:
 
     findings = []
     for dep in dependencies:
-        if "skip_reason" in dep or not isinstance(dep["vulns"], list):
+        # A clean entry must still identify the package that was scanned.
+        if (
+            not isinstance(dep, dict)
+            or "skip_reason" in dep
+            or not isinstance(dep.get("vulns"), list)
+            or not all(
+                isinstance(dep.get(key), str) and dep[key].strip()
+                for key in ("name", "version")
+            )
+        ):
             return 1
         for vuln in dep["vulns"]:
             finding = (dep["name"], dep["version"], vuln["id"], vuln["fix_versions"])
