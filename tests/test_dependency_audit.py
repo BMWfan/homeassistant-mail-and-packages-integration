@@ -74,3 +74,17 @@ def test_incomplete_clean_dependency_blocks_audit(key, value):
 def test_missing_dependency_identity_blocks_audit():
     """An empty findings list alone cannot identify an audited dependency."""
     assert audit_status(0, report({"vulns": []}), BEFORE) == 1
+
+
+@pytest.mark.parametrize(
+    "finding",
+    [
+        None,
+        {"fix_versions": []},
+        {"id": "CVE-OTHER", "fix_versions": None},
+        {"id": "CVE-OTHER", "fix_versions": [None]},
+    ],
+)
+def test_malformed_finding_blocks_audit(finding):
+    """Malformed scanner findings fail closed instead of being accepted or crashing."""
+    assert audit_status(1, report({**PILLOW, "vulns": [finding]}), BEFORE) == 1

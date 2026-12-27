@@ -33,6 +33,17 @@ def audit_status(code: int, output: str, now: datetime) -> int:
         ):
             return 1
         for vuln in dep["vulns"]:
+            if (
+                not isinstance(vuln, dict)
+                or not isinstance(vuln.get("id"), str)
+                or not vuln["id"].strip()
+                or not isinstance(vuln.get("fix_versions"), list)
+                or not all(
+                    isinstance(version, str) and version.strip()
+                    for version in vuln["fix_versions"]
+                )
+            ):
+                return 1
             finding = (dep["name"], dep["version"], vuln["id"], vuln["fix_versions"])
             findings.append(finding)
             sys.stderr.write(f"pip-audit finding: {finding!r}\n")
