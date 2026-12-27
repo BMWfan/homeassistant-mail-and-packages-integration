@@ -3,6 +3,7 @@ name: 'Autolabeler'
 on:
   pull_request:
     types:
+      - ready_for_review
       - opened
       - synchronize
       - reopened
@@ -15,9 +16,16 @@ concurrency:
 
 jobs:
   autolabel:
+    # The isolated ADF check handles only the exact draft. Full CI runs on review.
+    if: >-
+      (github.event.pull_request.head.repo.full_name == github.repository) && !(github.repository_id == '1275515912' && github.repository_owner_id == '5577540' &&
+      github.event.pull_request.head.repo.id == 1275515912 && github.base_ref == 'master' &&
+      github.head_ref == 'adf/update-0cca8228aab60c9422c0' &&
+      github.event.pull_request.user.type == 'Bot' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.changed_files == 1)
     name: 'Autolabel PR'
     # External fork PRs have read-only tokens; maintainers label them manually.
-    if: github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       contents: read
       pull-requests: write
