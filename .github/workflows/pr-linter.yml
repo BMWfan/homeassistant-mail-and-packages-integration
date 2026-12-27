@@ -3,6 +3,7 @@ name: "Lint PR"
 on:
   pull_request:
     types:
+      - ready_for_review
       - opened
       - edited
       - synchronize
@@ -12,6 +13,14 @@ permissions:
 
 jobs:
   main:
+    # The isolated ADF check handles only the exact draft. Full CI runs on review.
+    if: >-
+      !(github.repository_id == '1275515912' && github.repository_owner_id == '5577540' &&
+      github.event.pull_request.head.repo.id == 1275515912 && github.base_ref == 'master' &&
+      github.head_ref == 'adf/update-0cca8228aab60c9422c0' &&
+      github.event.pull_request.user.type == 'Bot' &&
+      github.event.pull_request.draft == true &&
+      github.event.pull_request.changed_files == 1)
     runs-on: ubuntu-latest
     steps:
       - name: Harden Runner
