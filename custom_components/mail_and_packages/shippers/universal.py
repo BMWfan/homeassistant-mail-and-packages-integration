@@ -153,6 +153,11 @@ class UniversalTrackingShipper(Shipper):
         self._request_lock = asyncio.Lock()
         self._recent: dict[str, tuple[float, dict]] = {}
         self._retry_after = 0.0
+        # Number -> carrier of undelivered parcels from earlier scans, supplied
+        # by the coordinator so they outlive their email's search window.
+        self.remembered: dict[str, str] = {}
+        # Numbers the user removed; their emails may still be in the window.
+        self.dismissed: set[str] = set()
         self.auth_failed = False
         self.verified = False
 
@@ -183,9 +188,11 @@ class UniversalTrackingShipper(Shipper):
             email_ids = await email_search_since(account, search_date)
         except Exception as err:  # noqa: BLE001
             _LOGGER.error("Universal tracking scan search failed: %s", err)
-            return {ATTR_COUNT: 0, ATTR_TRACKING: []}
+            email_ids = []
 
-        if not email_ids:
+        # Without 17track nothing would ever report these as delivered.
+        remembered = self.remembered if self.config.get(CONF_17TRACK_API_KEY) else {}
+        if not email_ids and not remembered:
             _LOGGER.debug("Universal scan: no emails found")
             return {ATTR_COUNT: 0, ATTR_TRACKING: []}
 
@@ -223,10 +230,13 @@ class UniversalTrackingShipper(Shipper):
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Error scanning email part: %s", err)
 
+        self._merge_known(found, remembered)
+
         tracking_list = list(found.keys())
         _LOGGER.debug(
-            "Universal scan found %d tracking number(s)",
+            "Universal scan has %d tracking number(s), %d remembered",
             len(tracking_list),
+            len(remembered),
         )
 
         tracking_details = await self._enrich_with_17track(tracking_list, found)
@@ -235,6 +245,13 @@ class UniversalTrackingShipper(Shipper):
             ATTR_TRACKING: tracking_list,
             "tracking_details": tracking_details,
         }
+
+    def _merge_known(self, found: dict[str, str], remembered: dict[str, str]) -> None:
+        """Add parcels from earlier scans and drop those the user removed."""
+        for number, carrier in remembered.items():
+            found.setdefault(number, carrier)
+        for number in self.dismissed:
+            found.pop(number, None)
 
     async def process_batch(
         self,
@@ -255,8 +272,11 @@ class UniversalTrackingShipper(Shipper):
         # accepted-but-no-data-yet) is intentionally kept so a freshly shipped
         # parcel still shows before 17track has fetched its first event.
         # (Absent status_code -> no 17track key configured -> keep as-is.)
+        # Remembered numbers had carrier data before, so a rejection is transient.
         tracking_details = [
-            item for item in tracking_details if item.get("status_code") != -1
+            item
+            for item in tracking_details
+            if item.get("status_code") != -1 or item["number"] in self.remembered
         ]
 
         # Build _tracking_details so the coordinator's _apply_tracking_state
@@ -349,7 +369,9 @@ class UniversalTrackingShipper(Shipper):
         retry_numbers = [
             n
             for n in tracking_list
-            if found.get(n) == "dpd" and status_map.get(n, {}).get("status_code") == -1
+            if status_map.get(n, {}).get("status_code") == -1
+            # A remembered number already carries its resolved carrier (evri).
+            and (found.get(n) == "dpd" or (found.get(n) == "evri" and n.isdigit()))
         ]
         if retry_numbers:
             await client.register(
