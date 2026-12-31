@@ -115,6 +115,9 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         self._in_transit_tracking: dict[str, dict[str, str]] = {}
         self._history: list[dict] = []
         self._history_backfilled = False
+        # Tracking number -> last date it was seen as delivered. Outlives the
+        # history record so an entry the user removed is not archived again.
+        self._archived: dict[str, str] = {}
         self._pickup: dict[str, dict[str, str]] = {}
         self._manual_tracking: dict[str, dict] = {}
         self._tracking_loaded = False
@@ -640,15 +643,16 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             delivered_removed = self._update_tracking_for_prefix(
                 prefix, delivering, delivered, today_iso, MAX_TRACKING_AGE_DAYS
             )
-            for tid, first_seen in delivered_removed:
-                self._history.append(
-                    {
-                        "carrier": prefix,
-                        "number": tid,
-                        "delivered": today_iso,
-                        "first_seen": first_seen,
-                        "history": details_by_number.get(tid, {}).get("history") or [],
-                    }
+            # Archive every delivery, including parcels that were already
+            # delivered when first seen and so never entered transit state.
+            first_seen_by_number = dict(delivered_removed)
+            for tid in delivered:
+                self._archive_delivery(
+                    prefix,
+                    tid,
+                    today_iso,
+                    first_seen=first_seen_by_number.get(tid),
+                    detail=details_by_number.get(tid),
                 )
 
             in_transit = dict.fromkeys(
@@ -810,28 +814,65 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             )
             existing_orders.add(order_id)
 
-    def _backfill_history(self, data: dict, today_iso: str) -> None:
-        """One-time backfill of history from already-delivered tracking data.
+    def _archive_delivery(
+        self,
+        carrier: str | None,
+        number: str | None,
+        today_iso: str,
+        first_seen: str | None = None,
+        detail: dict | None = None,
+    ) -> None:
+        """Add a delivered parcel to the persistent history exactly once.
 
-        Deliveries that happened before this history feature was enabled
-        never went through the in-transit -> delivered transition that
-        normally creates a history record, so they'd be permanently
-        missing. This runs exactly once (guarded by the persisted
-        "history_backfilled" flag) and seeds the history from any
-        currently-known "Delivered" entries the universal scan found (the
-        shipper exports them separately as universal_delivered_details --
-        the card-facing list drops delivered items) so the history section
-        isn't empty just because the feature shipped after the delivery
-        happened.
-
-        Amazon orders are intentionally NOT backfilled here: Amazon order
-        detection is today-only (see _record_amazon_delivered_history /
-        the Amazon shipper), so there is no historical data to draw from.
+        The same delivery is reported on every scan while its email is in the
+        search window, so numbers archived before are skipped even if the user
+        has since removed the history record.
         """
-        if self._history_backfilled:
+        if not number:
+            return
+        known = number in self._archived or any(
+            record.get("number") == number for record in self._history
+        )
+        self._archived[number] = today_iso
+        if known:
             return
 
-        existing_numbers = {record.get("number") for record in self._history}
+        detail = detail or {}
+        delivered = today_iso
+        if first_seen is None:
+            # Not observed in transit: the delivery may predate this scan.
+            delivered = (detail.get("last_update") or "")[:10]
+            try:
+                datetime.date.fromisoformat(delivered)
+            except ValueError:
+                delivered = today_iso
+
+        self._history.append(
+            {
+                "carrier": carrier,
+                "number": number,
+                "delivered": delivered,
+                "first_seen": first_seen,
+                "history": detail.get("history") or [],
+            }
+        )
+
+    def _remember_archived(self) -> None:
+        """Track the numbers of all current history records as archived."""
+        for record in self._history:
+            if number := record.get("number"):
+                self._archived.setdefault(number, record.get("delivered") or "")
+
+    def _backfill_history(self, data: dict, today_iso: str) -> None:
+        """Archive delivered parcels reported by the universal scan.
+
+        Runs on every scan and covers carriers without dedicated sensors
+        (e.g. DPD, Hermes), which never reach _apply_tracking_state. The
+        shipper exports delivered items separately as
+        universal_delivered_details because the card-facing list drops them.
+
+        Amazon orders are recorded by _record_amazon_delivered_history.
+        """
         delivered_items = list(data.get("universal_delivered_details") or [])
         # Fallback for setups/tests that still carry Delivered entries in the
         # card-facing list.
@@ -841,28 +882,11 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             if item.get("status") == "Delivered"
         ]
         for item in delivered_items:
-            number = item.get("number")
-            if not number or number in existing_numbers:
-                continue
-
-            last_update = item.get("last_update") or ""
-            delivered = last_update[:10]
-            try:
-                datetime.date.fromisoformat(delivered)
-            except ValueError:
-                delivered = today_iso
-
-            self._history.append(
-                {
-                    "carrier": item.get("carrier"),
-                    "number": number,
-                    "delivered": delivered,
-                    "first_seen": None,
-                    "history": item.get("history") or [],
-                }
+            self._archive_delivery(
+                item.get("carrier"), item.get("number"), today_iso, detail=item
             )
-            existing_numbers.add(number)
 
+        # Still persisted so a rollback does not repeat the one-time backfill.
         self._history_backfilled = True
 
     def _finalize_history(self, data: dict, today_iso: str) -> None:
@@ -874,6 +898,9 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         self._history = [
             record for record in self._history if record.get("delivered", "") >= cutoff
         ]
+        self._archived = {
+            number: seen for number, seen in self._archived.items() if seen >= cutoff
+        }
         self._history.sort(key=lambda record: record.get("delivered", ""), reverse=True)
 
         data["packages_history"] = len(self._history)
@@ -1031,6 +1058,13 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             )
         if stored and isinstance(stored.get("history_backfilled"), bool):
             self._history_backfilled = stored["history_backfilled"]
+        if stored and isinstance(stored.get("archived"), dict):
+            self._archived = {
+                number: seen
+                for number, seen in stored["archived"].items()
+                if isinstance(seen, str)
+            }
+        self._remember_archived()
         if stored and isinstance(stored.get("manual"), dict):
             self._manual_tracking = stored["manual"]
             _LOGGER.debug(
@@ -1040,6 +1074,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
 
     async def _async_save_tracking(self) -> None:
         """Persist current in-transit tracking state and history to storage."""
+        self._remember_archived()
         await self._store.async_save(
             {
                 "in_transit": self._in_transit_tracking,
@@ -1047,6 +1082,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 "history_backfilled": self._history_backfilled,
                 "manual": self._manual_tracking,
                 **({"pickup": self._pickup} if self._pickup else {}),
+                **({"archived": self._archived} if self._archived else {}),
             }
         )
 

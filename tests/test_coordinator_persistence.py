@@ -410,3 +410,82 @@ async def test_collected_package_is_not_transit(coordinator, hass):
     coordinator._aggregate_package_counts(data)
     assert data["zpackages_delivered"] == 1
     assert data["zpackages_ready"] == data["zpackages_transit"] == 0
+
+
+def _delivered_scan(coordinator, number, carrier, today, prefix=None):
+    """Run the state steps of one scan that reports a delivered parcel."""
+    data = {
+        "universal_delivered_details": [
+            {
+                "carrier": carrier,
+                "number": number,
+                "status": "Delivered",
+                "status_code": 40,
+                "last_update": "2026-12-29T10:00:00+01:00",
+                "history": [{"description": "Delivered"}],
+            }
+        ]
+    }
+    details = {f"{prefix}_delivered": [number]} if prefix else {}
+    coordinator._apply_tracking_state(data, details, today)
+    coordinator._backfill_history(data, today)
+    coordinator._finalize_history(data, today)
+    return data
+
+
+@pytest.mark.parametrize(("carrier", "prefix"), [("ups", "ups"), ("dpd", None)])
+async def test_first_seen_delivered_is_archived_once(coordinator, carrier, prefix):
+    """A parcel already delivered on first sight is archived on a running install."""
+    coordinator._history_backfilled = True
+
+    for today in ("2026-12-30", "2026-12-31"):
+        data = _delivered_scan(coordinator, "1Z999", carrier, today, prefix)
+
+    assert data["packages_history_details"] == [
+        {
+            "carrier": carrier,
+            "number": "1Z999",
+            "delivered": "2026-12-29",
+            "first_seen": None,
+            "history": [{"description": "Delivered"}],
+        }
+    ]
+
+
+async def test_email_delivery_is_not_archived_repeatedly(coordinator):
+    """Delivering and delivered emails in the same window yield one record."""
+    details = {"ups_delivering": ["1Z999"], "ups_delivered": ["1Z999"]}
+    for _ in range(3):
+        coordinator._apply_tracking_state({}, details, "2026-12-30")
+
+    assert [record["number"] for record in coordinator._history] == ["1Z999"]
+
+
+async def test_removed_history_record_stays_removed(coordinator):
+    """A record the user removed must not return, even across a restart."""
+    # History written by a version that did not store archived numbers.
+    coordinator._store.async_load.return_value = {
+        "history": [{"carrier": "ups", "number": "1Z999", "delivered": "2026-12-29"}],
+        "history_backfilled": True,
+    }
+    await coordinator._async_load_tracking()
+    coordinator._history = []  # what the remove_tracking service does
+    await coordinator._async_save_tracking()
+
+    coordinator._store.async_load.return_value = (
+        coordinator._store.async_save.call_args.args[0]
+    )
+    coordinator._archived = {}
+    await coordinator._async_load_tracking()
+    data = _delivered_scan(coordinator, "1Z999", "ups", "2026-12-30", "ups")
+
+    assert data["packages_history"] == 0
+
+
+async def test_archived_numbers_expire_with_retention(coordinator):
+    """Archived numbers are forgotten once unseen for the retention period."""
+    _delivered_scan(coordinator, "1Z999", "ups", "2026-12-30", "ups")
+    coordinator._finalize_history({}, "2027-03-30")
+    assert "1Z999" in coordinator._archived
+    coordinator._finalize_history({}, "2027-03-31")
+    assert coordinator._archived == {}
