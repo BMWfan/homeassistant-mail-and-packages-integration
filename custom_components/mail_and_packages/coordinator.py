@@ -124,6 +124,8 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         self._archived: dict[str, str] = {}
         # Undelivered parcels known to 17track, kept past the email window.
         self._active: dict[str, dict[str, str]] = {}
+        # Undelivered number -> date the user removed it from the list.
+        self._dismissed: dict[str, str] = {}
         self._pickup: dict[str, dict[str, str]] = {}
         self._manual_tracking: dict[str, dict] = {}
         self._tracking_loaded = False
@@ -265,6 +267,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             self._universal.remembered = {
                 number: record["carrier"] for number, record in self._active.items()
             }
+            self._universal.dismissed = set(self._dismissed)
             shipper_data, account = await self._update_shippers(
                 account, config, today, since_date, cache
             )
@@ -606,7 +609,11 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         today_iso: str,
     ) -> None:
         """Update in-transit tracking state and override sensor counts."""
-        tracking_details = dict(tracking_details)
+        # Keep emptied keys: they mark the carrier as reported in this scan.
+        tracking_details = {
+            sensor: [tid for tid in numbers if tid not in self._dismissed]
+            for sensor, numbers in tracking_details.items()
+        }
         self._apply_pickup(data, tracking_details, today_iso)
         # Full per-number detail (incl. 17track's event "history") only
         # lives in the universal shipper's own lists -- look it up by
@@ -829,6 +836,22 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             )
             existing_orders.add(order_id)
 
+    def dismiss_active(self, number: str) -> bool:
+        """Hide an automatically found, undelivered parcel for good.
+
+        Returns False if the number is not an active automatic parcel.
+        """
+        if number not in self._active and not any(
+            item.get("number") == number and item.get("source") != "manual"
+            for item in (self.data or {}).get("universal_tracking_details") or []
+        ):
+            return False
+        self._dismissed[number] = datetime.datetime.now().date().isoformat()
+        self._active.pop(number, None)
+        for in_transit in self._in_transit_tracking.values():
+            in_transit.pop(number, None)
+        return True
+
     def _remember_active(self, data: dict, today_iso: str) -> None:
         """Keep undelivered parcels until 17track reports delivery.
 
@@ -958,6 +981,9 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         ]
         self._archived = {
             number: seen for number, seen in self._archived.items() if seen >= cutoff
+        }
+        self._dismissed = {
+            number: day for number, day in self._dismissed.items() if day >= cutoff
         }
         self._history.sort(key=lambda record: record.get("delivered", ""), reverse=True)
 
@@ -1123,6 +1149,12 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 if isinstance(seen, str)
             }
         self._remember_archived()
+        if stored and isinstance(stored.get("dismissed"), dict):
+            self._dismissed = {
+                number: day
+                for number, day in stored["dismissed"].items()
+                if isinstance(day, str)
+            }
         if stored and isinstance(stored.get("active"), dict):
             self._active = {
                 number: record
@@ -1152,6 +1184,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 **({"pickup": self._pickup} if self._pickup else {}),
                 **({"archived": self._archived} if self._archived else {}),
                 **({"active": self._active} if self._active else {}),
+                **({"dismissed": self._dismissed} if self._dismissed else {}),
             }
         )
 

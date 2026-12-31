@@ -241,6 +241,8 @@ async def _handle_add_tracking(hass: HomeAssistant, call: ServiceCall) -> None:
     async with c.tracking_lock:
         if c.unloading or _target_entry(hass, call).runtime_data.coordinator is not c:
             raise ServiceValidationError("Mailbox is unloading")
+        # Adding a number again undoes an earlier removal.
+        c._dismissed.pop(number, None)  # noqa: SLF001
         c._manual_tracking[number] = {  # noqa: SLF001
             "carrier": guess_carrier(number),
             "retailer": call.data.get("retailer") or None,
@@ -270,13 +272,14 @@ async def _handle_add_tracking(hass: HomeAssistant, call: ServiceCall) -> None:
 
 
 async def _handle_remove_tracking(hass: HomeAssistant, call: ServiceCall) -> None:
-    """Remove a manually-tracked shipment or history entry by number."""
+    """Remove an active shipment or history entry by number."""
     number = call.data["tracking_number"].strip()
     entry = _target_entry(hass, call)
     c = entry.runtime_data.coordinator
     async with c.tracking_lock:
         if c.unloading or _target_entry(hass, call).runtime_data.coordinator is not c:
             raise ServiceValidationError("Mailbox is unloading")
+        dismissed = c.dismiss_active(number)
         had_manual = c._manual_tracking.pop(number, None) is not None  # noqa: SLF001
         before = len(c._history)  # noqa: SLF001
         # Amazon history records are keyed by "order", not "number" (see
@@ -289,14 +292,15 @@ async def _handle_remove_tracking(hass: HomeAssistant, call: ServiceCall) -> Non
             if record.get("number") != number and record.get("order") != number
         ]
         had_history = len(c._history) != before  # noqa: SLF001
-        if not (had_manual or had_history):
+        if not (dismissed or had_manual or had_history):
             return
 
         await c._async_save_tracking()  # noqa: SLF001
         c.data["universal_tracking_details"] = [
             item
             for item in (c.data.get("universal_tracking_details") or [])
-            if item.get("number") != number or item.get("source") != "manual"
+            if item.get("number") != number
+            or not (dismissed or item.get("source") == "manual")
         ]
         c.data["universal_packages"] = len(c.data["universal_tracking_details"])
         c.data["packages_history"] = len(c._history)  # noqa: SLF001

@@ -5,11 +5,12 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from custom_components.mail_and_packages.const import CONF_17TRACK_API_KEY
+from custom_components.mail_and_packages.const import CONF_17TRACK_API_KEY, DOMAIN
 from custom_components.mail_and_packages.coordinator import (
     ACTIVE_STALE_DAYS,
     MailDataUpdateCoordinator,
 )
+from tests.const import FAKE_CONFIG_DATA
 
 COORDINATOR = "custom_components.mail_and_packages.coordinator."
 UNIVERSAL = "custom_components.mail_and_packages.shippers.universal."
@@ -228,3 +229,63 @@ async def test_expired_status_does_not_extend_parcel(hass):
     assert coordinator._active[HERMES]["changed"] == "2026-01-01"
     coordinator._remember_active({"universal_tracking_details": [row]}, "2026-02-01")
     assert coordinator._active == {}
+
+
+async def test_remove_service_dismisses_automatic_parcel(
+    hass, integration_factory, mock_update
+):
+    """A removed parcel stays gone across scans, restart and delivery."""
+    entry = await integration_factory({**FAKE_CONFIG_DATA, CONF_17TRACK_API_KEY: "x"})
+    coordinator = entry.runtime_data.coordinator
+    coordinator.data, _ = await _scan(coordinator, UPS, TRANSIT, mail=True)
+    assert _numbers(coordinator.data) == [UPS]
+
+    async def call(service):
+        await hass.services.async_call(
+            DOMAIN, service, {"tracking_number": UPS}, blocking=True
+        )
+
+    await call("remove_tracking")
+    assert _numbers(coordinator.data) == []
+    assert coordinator.data["universal_packages"] == 0
+
+    restarted = MailDataUpdateCoordinator(hass, coordinator.config, entry)
+    for status in (TRANSIT, DELIVERED):
+        data, client = await _scan(restarted, UPS, status, mail=True)
+        client.register.assert_not_called()
+        assert _numbers(data) == []
+        assert data["ups_delivering"] == data["packages_history"] == 0
+
+    # Adding the number manually is an explicit request to track it again.
+    with patch.object(
+        coordinator._universal,
+        "_enrich_with_17track",
+        return_value=[{"number": UPS, "carrier": "ups", **TRANSIT}],
+    ):
+        await call("add_tracking")
+    assert _numbers(coordinator.data) == [UPS]
+    data, _ = await _scan(coordinator, UPS, TRANSIT, mail=True)
+    assert _numbers(data) == [UPS]
+
+
+async def test_dismissed_parcel_is_ignored_without_17track(hass):
+    """Email-based carrier status must not bring a dismissed parcel back."""
+    coordinator = _coordinator(hass, api_key="")
+    coordinator.data, _ = await _scan(coordinator, UPS, None, mail=True)
+    assert coordinator.dismiss_active(UPS)
+    data = {"ups_delivering": 1}
+    details = {"ups_delivering": [UPS], "ups_delivered": [UPS]}
+    coordinator._apply_tracking_state(data, details, "2026-12-30")
+    assert data["ups_delivering"] == 0
+    assert coordinator._history == []
+
+
+async def test_dismissal_expires_and_ignores_unknown_numbers(hass):
+    """Dismissals are bounded and only recorded for active parcels."""
+    coordinator = _coordinator(hass)
+    assert not coordinator.dismiss_active(UPS)
+    coordinator._dismissed = {UPS: "2026-01-01"}
+    coordinator._finalize_history({}, "2026-04-01")
+    assert UPS in coordinator._dismissed
+    coordinator._finalize_history({}, "2026-04-02")
+    assert coordinator._dismissed == {}

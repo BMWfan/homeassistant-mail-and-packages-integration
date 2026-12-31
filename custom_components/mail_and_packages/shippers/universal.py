@@ -156,6 +156,8 @@ class UniversalTrackingShipper(Shipper):
         # Number -> carrier of undelivered parcels from earlier scans, supplied
         # by the coordinator so they outlive their email's search window.
         self.remembered: dict[str, str] = {}
+        # Numbers the user removed; their emails may still be in the window.
+        self.dismissed: set[str] = set()
         self.auth_failed = False
         self.verified = False
 
@@ -228,8 +230,7 @@ class UniversalTrackingShipper(Shipper):
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Error scanning email part: %s", err)
 
-        for number, carrier in remembered.items():
-            found.setdefault(number, carrier)
+        self._merge_known(found, remembered)
 
         tracking_list = list(found.keys())
         _LOGGER.debug(
@@ -244,6 +245,13 @@ class UniversalTrackingShipper(Shipper):
             ATTR_TRACKING: tracking_list,
             "tracking_details": tracking_details,
         }
+
+    def _merge_known(self, found: dict[str, str], remembered: dict[str, str]) -> None:
+        """Add parcels from earlier scans and drop those the user removed."""
+        for number, carrier in remembered.items():
+            found.setdefault(number, carrier)
+        for number in self.dismissed:
+            found.pop(number, None)
 
     async def process_batch(
         self,
