@@ -848,9 +848,13 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             return False
         self._dismissed[number] = datetime.datetime.now().date().isoformat()
         self._active.pop(number, None)
+        self.forget_in_transit(number)
+        return True
+
+    def forget_in_transit(self, number: str) -> None:
+        """Stop counting a parcel as in transit for its carrier."""
         for in_transit in self._in_transit_tracking.values():
             in_transit.pop(number, None)
-        return True
 
     def _remember_active(self, data: dict, today_iso: str) -> None:
         """Keep undelivered parcels until 17track reports delivery.
@@ -1070,6 +1074,8 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 detail["memo"] = manual_meta["memo"]
 
             if detail.get("status_code") == 40:
+                # An earlier email may have counted it for its carrier.
+                self.forget_in_transit(number)
                 if any(row.get("number") == number for row in self._history):
                     self._manual_tracking.pop(number, None)
                     continue

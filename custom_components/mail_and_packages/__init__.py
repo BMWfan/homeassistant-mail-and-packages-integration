@@ -295,6 +295,7 @@ async def _handle_remove_tracking(hass: HomeAssistant, call: ServiceCall) -> Non
         if not (dismissed or had_manual or had_history):
             return
 
+        c.forget_in_transit(number)
         await c._async_save_tracking()  # noqa: SLF001
         c.data["universal_tracking_details"] = [
             item

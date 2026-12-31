@@ -289,3 +289,25 @@ async def test_dismissal_expires_and_ignores_unknown_numbers(hass):
     assert UPS in coordinator._dismissed
     coordinator._finalize_history({}, "2026-04-02")
     assert coordinator._dismissed == {}
+
+
+@pytest.mark.parametrize("remove", [False, True])
+async def test_manual_parcel_leaves_no_ghost_in_transit(
+    hass, integration_factory, mock_update, remove
+):
+    """A manual parcel once seen by email stops counting when it is done."""
+    entry = await integration_factory({**FAKE_CONFIG_DATA, CONF_17TRACK_API_KEY: "x"})
+    coordinator = entry.runtime_data.coordinator
+    coordinator._manual_tracking = {UPS: {"carrier": "ups"}}
+    await _scan(coordinator, UPS, TRANSIT, mail=True)
+    coordinator.data, _ = await _scan(coordinator, UPS, TRANSIT)
+    assert coordinator.data["ups_delivering"] == 1
+
+    if remove:
+        await hass.services.async_call(
+            DOMAIN, "remove_tracking", {"tracking_number": UPS}, blocking=True
+        )
+    data, _ = await _scan(coordinator, UPS, DELIVERED)
+    assert _numbers(data) == []
+    assert data["ups_delivering"] == data["zpackages_transit"] == 0
+    assert data["packages_history"] == (0 if remove else 1)
