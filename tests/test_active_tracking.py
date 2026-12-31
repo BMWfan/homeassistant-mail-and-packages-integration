@@ -163,3 +163,68 @@ async def test_long_transit_keeps_carrier_count(hass):
     coordinator._apply_tracking_state(data, {"ups_delivering": [UPS]}, "2026-01-20")
     assert data["ups_delivering"] == 1
     assert coordinator._in_transit_tracking["ups"] == {UPS: "2026-01-01"}
+
+
+@pytest.mark.parametrize("number", [HERMES, UPS])
+async def test_aborted_scan_does_not_lose_delivery(hass, number):
+    """A delivery reported by an aborted scan is archived by the next one."""
+    coordinator = _coordinator(hass)
+    await _scan(coordinator, number, TRANSIT, mail=True)
+    with (
+        patch.object(coordinator, "_process_manual_tracking", side_effect=TimeoutError),
+        pytest.raises(TimeoutError),
+    ):
+        await _scan(coordinator, number, DELIVERED)
+
+    data, _ = await _scan(coordinator, number, DELIVERED)
+    assert [r["number"] for r in data["packages_history_details"]] == [number]
+    assert _numbers(data) == []
+
+
+async def test_manual_parcel_keeps_its_memo(hass):
+    """An email mentioning a manual number must not take over its tracking."""
+    coordinator = _coordinator(hass)
+    await _scan(coordinator, HERMES, TRANSIT, mail=True)
+    coordinator._manual_tracking = {HERMES: {"carrier": "evri", "memo": "synthetic"}}
+    await _scan(coordinator, HERMES, TRANSIT, mail=True)
+    assert coordinator._active == {}
+
+    data, _ = await _scan(coordinator, HERMES, TRANSIT)
+    assert [(r["source"], r["memo"]) for r in data["universal_tracking_details"]] == [
+        ("manual", "synthetic")
+    ]
+
+
+async def test_rejection_does_not_hide_known_parcel(hass):
+    """A transient rejection keeps known parcels but still filters new numbers."""
+    coordinator = _coordinator(hass)
+    rejected = {"status": "Unknown", "status_code": -1}
+    data, _ = await _scan(coordinator, UPS, rejected, mail=True)
+    assert _numbers(data) == []
+
+    await _scan(coordinator, UPS, TRANSIT, mail=True)
+    data, _ = await _scan(coordinator, UPS, rejected)
+    assert _numbers(data) == [UPS]
+    assert data["ups_delivering"] == 1
+
+
+async def test_remembered_hermes_number_retries_with_hint(hass):
+    """The Hermes hint still applies once the resolved carrier is remembered."""
+    number = "12345678901234"
+    coordinator = _coordinator(hass)
+    await _scan(coordinator, number, {**TRANSIT, "resolved_carrier": "evri"}, mail=True)
+    assert coordinator._active[number]["carrier"] == "evri"
+    _, client = await _scan(coordinator, number, {"status_code": -1})
+    assert client.register.call_args.kwargs == {"carrier_hints": {number: 100031}}
+
+
+async def test_expired_status_does_not_extend_parcel(hass):
+    """17track giving up on a parcel does not count as a status change."""
+    coordinator = _coordinator(hass)
+    row = {"number": HERMES, "carrier": "evri", **TRANSIT}
+    coordinator._remember_active({"universal_tracking_details": [row]}, "2026-01-01")
+    row = {**row, "status": "Expired", "status_code": 20}
+    coordinator._remember_active({"universal_tracking_details": [row]}, "2026-01-31")
+    assert coordinator._active[HERMES]["changed"] == "2026-01-01"
+    coordinator._remember_active({"universal_tracking_details": [row]}, "2026-02-01")
+    assert coordinator._active == {}

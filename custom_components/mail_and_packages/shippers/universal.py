@@ -264,8 +264,11 @@ class UniversalTrackingShipper(Shipper):
         # accepted-but-no-data-yet) is intentionally kept so a freshly shipped
         # parcel still shows before 17track has fetched its first event.
         # (Absent status_code -> no 17track key configured -> keep as-is.)
+        # Remembered numbers had carrier data before, so a rejection is transient.
         tracking_details = [
-            item for item in tracking_details if item.get("status_code") != -1
+            item
+            for item in tracking_details
+            if item.get("status_code") != -1 or item["number"] in self.remembered
         ]
 
         # Build _tracking_details so the coordinator's _apply_tracking_state
@@ -358,7 +361,9 @@ class UniversalTrackingShipper(Shipper):
         retry_numbers = [
             n
             for n in tracking_list
-            if found.get(n) == "dpd" and status_map.get(n, {}).get("status_code") == -1
+            if status_map.get(n, {}).get("status_code") == -1
+            # A remembered number already carries its resolved carrier (evri).
+            and (found.get(n) == "dpd" or (found.get(n) == "evri" and n.isdigit()))
         ]
         if retry_numbers:
             await client.register(

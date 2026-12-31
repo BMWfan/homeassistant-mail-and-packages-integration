@@ -280,12 +280,13 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 tracking_details = shipper_data.pop("_tracking_details", {})
             data.update(shipper_data)
-            self._remember_active(data, today_iso)
             await self._process_manual_tracking(data, config, today_iso)
             self.update_tracking_repair(failed)
             self._apply_tracking_state(data, tracking_details, today_iso)
             self._record_amazon_delivered_history(data, today_iso)
             self._backfill_history(data, today_iso)
+            # Only after archiving: an aborted scan must not lose a delivery.
+            self._remember_active(data, today_iso)
             self._finalize_history(data, today_iso)
             if config.get(const.CONF_17TRACK_API_KEY):
                 self._derive_17track_delivered_counts(data, today_iso)
@@ -834,18 +835,24 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         Only numbers with actual carrier data are remembered: an accepted
         number without data may be a false positive from an unrelated email.
         Parcels whose status stops changing expire after ACTIVE_STALE_DAYS.
+        Manually added numbers are kept by _manual_tracking with their memo.
         """
         for item in data.get("universal_delivered_details") or []:
             self._active.pop(item.get("number"), None)
         for item in data.get("universal_tracking_details") or []:
-            if (item.get("status_code") or 0) <= 0:
+            number = item["number"]
+            if item.get("source") == "manual" or number in self._manual_tracking:
+                self._active.pop(number, None)
+                continue
+            # 20 = Expired: 17track gave up, which is no progress either.
+            if (item.get("status_code") or 0) <= 0 or item["status_code"] == 20:
                 continue
             state = "|".join(
                 str(item.get(key) or "")
                 for key in ("status", "last_update", "last_event")
             )
-            record = self._active.get(item["number"])
-            self._active[item["number"]] = {
+            record = self._active.get(number)
+            self._active[number] = {
                 "carrier": item["carrier"],
                 "state": state,
                 "changed": (
