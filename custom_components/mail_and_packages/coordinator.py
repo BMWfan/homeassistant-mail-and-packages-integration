@@ -93,6 +93,10 @@ class MailAndPackagesData:
 type MailAndPackagesConfigEntry = ConfigEntry[MailAndPackagesData]
 
 
+# Days without any 17track status change before a parcel is dropped.
+ACTIVE_STALE_DAYS = 30
+
+
 class MailDataUpdateCoordinator(DataUpdateCoordinator):
     """Class to manage fetching mail data."""
 
@@ -118,6 +122,8 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
         # Tracking number -> last date it was seen as delivered. Outlives the
         # history record so an entry the user removed is not archived again.
         self._archived: dict[str, str] = {}
+        # Undelivered parcels known to 17track, kept past the email window.
+        self._active: dict[str, dict[str, str]] = {}
         self._pickup: dict[str, dict[str, str]] = {}
         self._manual_tracking: dict[str, dict] = {}
         self._tracking_loaded = False
@@ -256,6 +262,9 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 self._tracking_loaded = True
 
             # Process logic
+            self._universal.remembered = {
+                number: record["carrier"] for number, record in self._active.items()
+            }
             shipper_data, account = await self._update_shippers(
                 account, config, today, since_date, cache
             )
@@ -271,6 +280,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
             else:
                 tracking_details = shipper_data.pop("_tracking_details", {})
             data.update(shipper_data)
+            self._remember_active(data, today_iso)
             await self._process_manual_tracking(data, config, today_iso)
             self.update_tracking_repair(failed)
             self._apply_tracking_state(data, tracking_details, today_iso)
@@ -773,11 +783,15 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 first_seen = in_transit.pop(tid)
                 delivered_removed.append((tid, first_seen))
 
-        # Expire entries older than TTL
+        # Expire entries older than TTL unless this scan still reports them
         cutoff = (
             datetime.date.fromisoformat(today_iso) - datetime.timedelta(days=ttl_days)
         ).isoformat()
-        expired = [tid for tid, seen in in_transit.items() if seen < cutoff]
+        expired = [
+            tid
+            for tid, seen in in_transit.items()
+            if seen < cutoff and tid not in delivering
+        ]
         for tid in expired:
             del in_transit[tid]
 
@@ -813,6 +827,43 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 }
             )
             existing_orders.add(order_id)
+
+    def _remember_active(self, data: dict, today_iso: str) -> None:
+        """Keep undelivered parcels until 17track reports delivery.
+
+        Only numbers with actual carrier data are remembered: an accepted
+        number without data may be a false positive from an unrelated email.
+        Parcels whose status stops changing expire after ACTIVE_STALE_DAYS.
+        """
+        for item in data.get("universal_delivered_details") or []:
+            self._active.pop(item.get("number"), None)
+        for item in data.get("universal_tracking_details") or []:
+            if (item.get("status_code") or 0) <= 0:
+                continue
+            state = "|".join(
+                str(item.get(key) or "")
+                for key in ("status", "last_update", "last_event")
+            )
+            record = self._active.get(item["number"])
+            self._active[item["number"]] = {
+                "carrier": item["carrier"],
+                "state": state,
+                "changed": (
+                    record["changed"]
+                    if record and record["state"] == state
+                    else today_iso
+                ),
+            }
+
+        cutoff = (
+            datetime.date.fromisoformat(today_iso)
+            - datetime.timedelta(days=ACTIVE_STALE_DAYS)
+        ).isoformat()
+        self._active = {
+            number: record
+            for number, record in self._active.items()
+            if record["changed"] >= cutoff
+        }
 
     def _archive_delivery(
         self,
@@ -1065,6 +1116,16 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 if isinstance(seen, str)
             }
         self._remember_archived()
+        if stored and isinstance(stored.get("active"), dict):
+            self._active = {
+                number: record
+                for number, record in stored["active"].items()
+                if isinstance(record, dict)
+                and all(
+                    isinstance(record.get(key), str)
+                    for key in ("carrier", "state", "changed")
+                )
+            }
         if stored and isinstance(stored.get("manual"), dict):
             self._manual_tracking = stored["manual"]
             _LOGGER.debug(
@@ -1083,6 +1144,7 @@ class MailDataUpdateCoordinator(DataUpdateCoordinator):
                 "manual": self._manual_tracking,
                 **({"pickup": self._pickup} if self._pickup else {}),
                 **({"archived": self._archived} if self._archived else {}),
+                **({"active": self._active} if self._active else {}),
             }
         )
 

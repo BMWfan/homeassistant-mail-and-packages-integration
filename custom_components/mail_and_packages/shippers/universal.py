@@ -153,6 +153,9 @@ class UniversalTrackingShipper(Shipper):
         self._request_lock = asyncio.Lock()
         self._recent: dict[str, tuple[float, dict]] = {}
         self._retry_after = 0.0
+        # Number -> carrier of undelivered parcels from earlier scans, supplied
+        # by the coordinator so they outlive their email's search window.
+        self.remembered: dict[str, str] = {}
         self.auth_failed = False
         self.verified = False
 
@@ -183,9 +186,11 @@ class UniversalTrackingShipper(Shipper):
             email_ids = await email_search_since(account, search_date)
         except Exception as err:  # noqa: BLE001
             _LOGGER.error("Universal tracking scan search failed: %s", err)
-            return {ATTR_COUNT: 0, ATTR_TRACKING: []}
+            email_ids = []
 
-        if not email_ids:
+        # Without 17track nothing would ever report these as delivered.
+        remembered = self.remembered if self.config.get(CONF_17TRACK_API_KEY) else {}
+        if not email_ids and not remembered:
             _LOGGER.debug("Universal scan: no emails found")
             return {ATTR_COUNT: 0, ATTR_TRACKING: []}
 
@@ -223,10 +228,14 @@ class UniversalTrackingShipper(Shipper):
                 except Exception as err:  # noqa: BLE001
                     _LOGGER.debug("Error scanning email part: %s", err)
 
+        for number, carrier in remembered.items():
+            found.setdefault(number, carrier)
+
         tracking_list = list(found.keys())
         _LOGGER.debug(
-            "Universal scan found %d tracking number(s)",
+            "Universal scan has %d tracking number(s), %d remembered",
             len(tracking_list),
+            len(remembered),
         )
 
         tracking_details = await self._enrich_with_17track(tracking_list, found)
