@@ -1,17 +1,16 @@
-![GitHub License](https://img.shields.io/github/license/moralmunky/Home-Assistant-Mail-And-Packages)
+![GitHub License](https://img.shields.io/github/license/BMWfan/homeassistant-mail-and-packages-integration)
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
-![GitHub release (latest by date)](https://img.shields.io/github/v/release/moralmunky/Home-Assistant-Mail-And-Packages)
-![CI](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages/workflows/CI/badge.svg?branch=dev)
-![CodeQL](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages/workflows/CodeQL/badge.svg?branch=dev)
-![Codecov branch](https://img.shields.io/codecov/c/github/moralmunky/Home-Assistant-Mail-And-Packages/dev)
+![GitHub release (latest by date)](https://img.shields.io/github/v/release/BMWfan/homeassistant-mail-and-packages-integration)
+![CI](https://github.com/BMWfan/homeassistant-mail-and-packages-integration/workflows/CI/badge.svg?branch=master)
+![CodeQL](https://github.com/BMWfan/homeassistant-mail-and-packages-integration/workflows/CodeQL/badge.svg?branch=master)
 
-![GitHub contributors](https://img.shields.io/github/contributors/moralmunky/Home-Assistant-Mail-And-Packages)
-![GitHub commit activity](https://img.shields.io/github/commit-activity/y/moralmunky/Home-Assistant-Mail-And-Packages)
-![GitHub last commit](https://img.shields.io/github/last-commit/moralmunky/Home-Assistant-Mail-And-Packages/dev)
+![GitHub contributors](https://img.shields.io/github/contributors/BMWfan/homeassistant-mail-and-packages-integration)
+![GitHub commit activity](https://img.shields.io/github/commit-activity/y/BMWfan/homeassistant-mail-and-packages-integration)
+![GitHub last commit](https://img.shields.io/github/last-commit/BMWfan/homeassistant-mail-and-packages-integration/master)
 
 ## About Mail and Packages
 
-The [Mail and Packages integration](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages) connects to your email account and creates sensors tracking mail and packages scheduled for delivery **today**. It counts in-transit and delivered packages per shipper, generates a rotating GIF of USPS Informed Delivery mail images, and keeps everything completely local — no external services involved.
+The [Mail and Packages integration](https://github.com/BMWfan/homeassistant-mail-and-packages-integration) connects to your email account and creates sensors tracking mail and packages scheduled for delivery **today**. It counts in-transit and delivered packages per shipper, generates a rotating GIF of USPS Informed Delivery mail images, and keeps everything completely local — no external services involved.
 
 ## Credits
 
@@ -45,11 +44,12 @@ See the [wiki](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages/wi
 
 ### HACS (recommended)
 
+**Switching from the default HACS listing?** Back up Home Assistant first. Both repositories install into `custom_components/mail_and_packages`. Remove the upstream download in HACS **before** downloading the BMWfan fork. Keep the existing Home Assistant configuration entry under Devices & services. Uninstalling the old download afterwards can delete the new files.
+
 1. Open **HACS → ⋮ → Custom repositories**.
 2. Add `https://github.com/BMWfan/homeassistant-mail-and-packages-integration` as **Integration**.
-3. Download **Mail and Packages** from the BMWfan repository and restart Home Assistant.
-
-The default HACS listing points to the upstream project. Both versions use the same `mail_and_packages` domain. Back up your configuration before switching and keep only one update source.
+3. Select **Mail and Packages** from BMWfan. If you use the [BMWfan dashboard card](https://github.com/BMWfan/homeassistant-mail-and-packages-card), choose integration version **0.6.0 or later**. The stable release `v0.5.4-test51` is too old for the card. If needed, enable prereleases for this repository and select a compatible build such as [v0.6.2-test89](https://github.com/BMWfan/homeassistant-mail-and-packages-integration/releases/tag/v0.6.2-test89) only if you accept prerelease risks.
+4. Download the selected version and restart Home Assistant. Keep one HACS update source for this integration.
 
 ### Manual
 
