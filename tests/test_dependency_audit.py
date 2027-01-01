@@ -1,11 +1,15 @@
 """Regression tests for the temporary dependency audit policy."""
 
 import json
+import subprocess
+import sys
+from configparser import ConfigParser
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 
-from audit_dependencies import audit_status
+from audit_dependencies import audit_status, main
 
 BEFORE = datetime(2027, 1, 1, 22, 59, 59, tzinfo=UTC)
 DEADLINE = datetime(2027, 1, 1, 23, tzinfo=UTC)
@@ -88,3 +92,51 @@ def test_missing_dependency_identity_blocks_audit():
 def test_malformed_finding_blocks_audit(finding):
     """Malformed scanner findings fail closed instead of being accepted or crashing."""
     assert audit_status(1, report({**PILLOW, "vulns": [finding]}), BEFORE) == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "output", "expected"),
+    [
+        (1, report({**PILLOW, "name": "other"}), 1),
+        (2, "", 2),
+    ],
+)
+def test_main_runs_strict_audit_and_propagates_failure(
+    monkeypatch, code, output, expected
+):
+    """The real gate scans strictly, ignores nothing and reports failures."""
+    commands = []
+
+    def run(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, code, stdout=output)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert main() == expected
+    assert commands == [
+        [
+            sys.executable,
+            *("-I", "-m", "pip_audit", "--local", "--strict"),
+            *("--timeout", "15", "--progress-spinner", "off", "--format", "json"),
+        ]
+    ]
+
+
+def test_tox_runs_audit_after_tests_without_ignoring_failure():
+    """The audit cannot block pytest, and its exit status must count."""
+    config = ConfigParser()
+    config.read(Path(__file__).parents[1] / "tox.ini")
+
+    def commands(section, key):
+        lines = config.get(section, key, fallback="").splitlines()
+        return [line for line in lines if line and not line.startswith("#")]
+
+    assert commands("testenv:py314", "commands_post") == [
+        "python audit_dependencies.py"
+    ]
+    assert not config.has_option("testenv:py314", "ignore_errors")
+    assert not config.has_option("testenv", "ignore_errors")
+    assert "pytest.main()" in "".join(commands("testenv", "commands"))
+    assert "audit" not in "".join(
+        commands("testenv", "commands") + commands("testenv:py314", "commands_pre")
+    )
