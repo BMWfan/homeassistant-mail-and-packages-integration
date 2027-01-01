@@ -1,5 +1,5 @@
 ![GitHub License](https://img.shields.io/github/license/moralmunky/Home-Assistant-Mail-And-Packages)
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-orange.svg)](https://github.com/hacs/integration)
+[![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/moralmunky/Home-Assistant-Mail-And-Packages)
 ![CI](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages/workflows/CI/badge.svg?branch=dev)
 ![CodeQL](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages/workflows/CodeQL/badge.svg?branch=dev)
@@ -45,7 +45,11 @@ See the [wiki](https://github.com/moralmunky/Home-Assistant-Mail-And-Packages/wi
 
 ### HACS (recommended)
 
-Mail and Packages is available in the [HACS](https://hacs.xyz) default store. Search for **Mail and Packages** and install from there.
+1. Open **HACS → ⋮ → Custom repositories**.
+2. Add `https://github.com/BMWfan/homeassistant-mail-and-packages-integration` as **Integration**.
+3. Download **Mail and Packages** from the BMWfan repository and restart Home Assistant.
+
+The default HACS listing points to the upstream project. Both versions use the same `mail_and_packages` domain. Back up your configuration before switching and keep only one update source.
 
 ### Manual
 
